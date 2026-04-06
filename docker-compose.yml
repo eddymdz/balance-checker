@@ -1,0 +1,7 @@
+services:
+  btc-checker:
+    build: .
+    volumes:
+      - ./keys:/keys:ro
+    entrypoint: ["python", "check_balance.py"]
+    command: ["/keys/my_key.txt"]
