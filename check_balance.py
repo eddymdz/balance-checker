@@ -19,14 +19,19 @@ from pathlib import Path
 
 import requests
 from bip_utils import (
-    Bip44,
+    Base58Decoder,
+    Base58Encoder,
     Bip44Changes,
-    Bip44Coins,
     Bip49,
     Bip49Coins,
     Bip84,
     Bip84Coins,
 )
+
+# Extended key version bytes (first 4 bytes of the base58check payload)
+_XPUB_VERSION = b"\x04\x88\xb2\x1e"
+_YPUB_VERSION = b"\x04\x9d\x7c\xb2"
+_ZPUB_VERSION = b"\x04\xb2\x47\x46"
 
 ESPLORA_BASE = "https://blockstream.info/api"
 SATS_PER_BTC = 100_000_000
@@ -43,23 +48,30 @@ def read_key_from_file(path: str) -> str:
     raise ValueError(f"No key found in {path}")
 
 
+def _convert_xpub_to_zpub(xpub: str) -> str:
+    """Re-encode an xpub (BIP44 version bytes) as a zpub (BIP84 version bytes)."""
+    raw = Base58Decoder.CheckDecode(xpub)
+    return Base58Encoder.CheckEncode(_ZPUB_VERSION + raw[4:])
+
+
 def detect_key_type(key: str):
-    """Return (bip_class, coin_class, label) based on the key prefix."""
+    """Return (bip_class, coin_class, label, normalised_key) based on the key prefix."""
     if key.startswith("zpub") or key.startswith("Zpub"):
-        return Bip84, Bip84Coins.BITCOIN, "BIP84 Native SegWit (bc1q…)"
+        return Bip84, Bip84Coins.BITCOIN, "BIP84 Native SegWit (bc1q…)", key
     if key.startswith("ypub") or key.startswith("Ypub"):
-        return Bip49, Bip49Coins.BITCOIN, "BIP49 Wrapped SegWit (3…)"
+        return Bip49, Bip49Coins.BITCOIN, "BIP49 Wrapped SegWit (3…)", key
     if key.startswith("xpub"):
-        return Bip84, Bip84Coins.BITCOIN, "BIP84 Native SegWit (bc1q…) via xpub"
+        zpub = _convert_xpub_to_zpub(key)
+        return Bip84, Bip84Coins.BITCOIN, "BIP84 Native SegWit (bc1q…) via xpub", zpub
     raise ValueError(
         f"Unsupported key prefix: {key[:4]}…  "
         "Expected xpub, ypub, or zpub."
     )
 
 
-def derive_addresses(pub_key: str, bip_class, coin, change: Bip44Changes, count: int):
+def derive_addresses(ext_key: str, bip_class, coin, change: Bip44Changes, count: int):
     """Yield (index, address) pairs for the given chain (receive or change)."""
-    acct = bip_class.FromPublicKey(pub_key, coin)
+    acct = bip_class.FromExtendedKey(ext_key, coin)
     chain = acct.Change(change)
     for i in range(count):
         addr = chain.AddressIndex(i).PublicKey().ToAddress()
@@ -91,7 +103,7 @@ def get_address_balance(address: str) -> tuple[int, int, bool]:
     return confirmed, unconfirmed, tx_count > 0
 
 
-def scan_chain(pub_key: str, bip_class, coin, change: Bip44Changes, label: str, gap_limit: int):
+def scan_chain(ext_key: str, bip_class, coin, change: Bip44Changes, label: str, gap_limit: int):
     """Scan one derivation chain and return totals + address details."""
     total_confirmed = 0
     total_unconfirmed = 0
@@ -99,7 +111,7 @@ def scan_chain(pub_key: str, bip_class, coin, change: Bip44Changes, label: str, 
     consecutive_unused = 0
     index = 0
 
-    acct = bip_class.FromPublicKey(pub_key, coin)
+    acct = bip_class.FromExtendedKey(ext_key, coin)
     chain = acct.Change(change)
 
     print(f"\n{'─' * 60}")
@@ -159,7 +171,7 @@ def main():
     print(f"Key loaded   : {pub_key[:12]}…{pub_key[-6:]}")
 
     try:
-        bip_class, coin, type_label = detect_key_type(pub_key)
+        bip_class, coin, type_label, ext_key = detect_key_type(pub_key)
     except ValueError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         sys.exit(1)
@@ -167,10 +179,10 @@ def main():
     print(f"Key type     : {type_label}")
 
     recv_conf, recv_unconf, recv_addrs = scan_chain(
-        pub_key, bip_class, coin, Bip44Changes.CHAIN_EXT, "receiving", gap_limit
+        ext_key, bip_class, coin, Bip44Changes.CHAIN_EXT, "receiving", gap_limit
     )
     chng_conf, chng_unconf, chng_addrs = scan_chain(
-        pub_key, bip_class, coin, Bip44Changes.CHAIN_INT, "change", gap_limit
+        ext_key, bip_class, coin, Bip44Changes.CHAIN_INT, "change", gap_limit
     )
 
     total_confirmed = recv_conf + chng_conf
